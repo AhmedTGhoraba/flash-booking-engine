@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AuthModule } from './auth/auth.module';
 import { EventsController } from './booking/events.controller';
 import { EventsService } from './booking/events.service';
 import { HoldsController } from './booking/holds.controller';
@@ -13,7 +14,7 @@ import { InfraModule } from './infra/infra.module';
  * directly; events leave through the outbox, relayed by the worker.
  */
 @Module({
-  imports: [InfraModule],
+  imports: [InfraModule, AuthModule],
   controllers: [HealthController, EventsController, HoldsController, OrdersController],
   providers: [EventsService, HoldsService, OrdersService],
 })

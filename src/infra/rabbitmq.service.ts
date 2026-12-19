@@ -8,7 +8,10 @@ export const QUEUES = {
   payments: 'payments',
   /** Messages wait here for `PAYMENT_RETRY_DELAY_MS`, then dead-letter back into `payments`. */
   paymentsRetry: 'payments.retry',
-  /** Poison messages that exhausted their retries. Inspect via the management UI. */
+  /** Cancels charges of abandoned orders. Retried until the gateway confirms. */
+  voids: 'payments.void',
+  voidsRetry: 'payments.void.retry',
+  /** Messages that exhausted their retries, kept for inspection. */
   paymentsDlq: 'payments.dlq',
 } as const;
 
@@ -67,14 +70,22 @@ export class RabbitMQService implements OnModuleInit, OnModuleDestroy {
     await ch.assertQueue(QUEUES.payments, { durable: true, arguments: { 'x-queue-type': 'quorum' } });
     await ch.bindQueue(QUEUES.payments, EXCHANGE, 'order.created');
 
-    await ch.assertQueue(QUEUES.paymentsRetry, {
-      durable: true,
-      arguments: {
-        'x-message-ttl': this.config.paymentRetryDelayMs,
-        'x-dead-letter-exchange': '',
-        'x-dead-letter-routing-key': QUEUES.payments,
-      },
-    });
+    await ch.assertQueue(QUEUES.voids, { durable: true, arguments: { 'x-queue-type': 'quorum' } });
+    await ch.bindQueue(QUEUES.voids, EXCHANGE, 'payment.void_requested');
+
+    for (const [retry, target] of [
+      [QUEUES.paymentsRetry, QUEUES.payments],
+      [QUEUES.voidsRetry, QUEUES.voids],
+    ]) {
+      await ch.assertQueue(retry, {
+        durable: true,
+        arguments: {
+          'x-message-ttl': this.config.paymentRetryDelayMs,
+          'x-dead-letter-exchange': '',
+          'x-dead-letter-routing-key': target,
+        },
+      });
+    }
     await ch.assertQueue(QUEUES.paymentsDlq, { durable: true });
 
     this.connection = connection;

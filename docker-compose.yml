@@ -5,6 +5,10 @@ x-app-env: &app-env
   REDIS_URL: redis://redis:6379
   RABBITMQ_URL: amqp://booking:booking@rabbitmq:5672
   HOLD_TTL_SECONDS: "120"
+  # Public demo values. Set your own in .env before exposing this to anyone.
+  JWT_SECRET: ${JWT_SECRET:-local-demo-secret-change-me-before-deploying}
+  ADMIN_EMAIL: &admin-email ${ADMIN_EMAIL:-admin@example.com}
+  ADMIN_PASSWORD: &admin-password ${ADMIN_PASSWORD:-local-demo-admin}
 
 x-app: &app
   build: .
@@ -19,7 +23,7 @@ services:
       POSTGRES_USER: booking
       POSTGRES_PASSWORD: booking
       POSTGRES_DB: booking
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U booking -d booking"]
@@ -29,7 +33,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    ports: ["6379:6379"]
+    ports: ["127.0.0.1:6379:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
@@ -41,7 +45,7 @@ services:
     environment:
       RABBITMQ_DEFAULT_USER: booking
       RABBITMQ_DEFAULT_PASS: booking
-    ports: ["5672:5672", "15672:15672"]
+    ports: ["127.0.0.1:5672:5672", "127.0.0.1:15672:15672"]
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
@@ -57,7 +61,7 @@ services:
 
   api:
     <<: *app
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:3000:3000"]
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
@@ -83,6 +87,8 @@ services:
     volumes: ["./load:/scripts:ro"]
     environment:
       BASE_URL: http://api:3000
+      ADMIN_EMAIL: *admin-email
+      ADMIN_PASSWORD: *admin-password
     depends_on:
       api: { condition: service_healthy }
 

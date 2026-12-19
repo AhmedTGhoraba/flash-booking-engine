@@ -6,6 +6,11 @@ A ticket-booking backend built for the worst five minutes of its life: a flash s
 
 > **The goal:** no seat sold twice, no order lost, and no double charge, even with heavy contention, client retries, a crashed worker or a Redis outage. The [results](#results) below come from actually doing those things to it.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/seat-map-dark.svg">
+  <img src="docs/charts/seat-map-light.svg" width="800" alt="Animated seat map: 6,000 purchase attempts on 100 seats. Every seat sells and none is sold twice.">
+</picture>
+
 ---
 
 ## Architecture
@@ -36,7 +41,7 @@ The API never talks to RabbitMQ. Every event leaves through the **transactional 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant U as Buyer
+    participant U as Buyer (logged in)
     participant A as API
     participant R as Redis
     participant P as Postgres
@@ -46,11 +51,11 @@ sequenceDiagram
     U->>A: POST /events/:id/holds (Idempotency-Key)
     A->>P: claim Idempotency-Key
     A->>R: Lua: lock all seats or none (fast reject)
-    A->>P: BEGIN, UPDATE seats ... WHERE status='AVAILABLE' (row locks, id order), COMMIT
+    A->>P: BEGIN, UPDATE seats ... WHERE status='AVAILABLE', store response, COMMIT
     A-->>U: 201 hold (expires in N s)
 
     U->>A: POST /holds/:id/checkout (Idempotency-Key)
-    A->>P: BEGIN, lock hold, INSERT order + order_seats + outbox row, COMMIT
+    A->>P: BEGIN, lock hold, INSERT order + order_seats + outbox row, store response, COMMIT
     A-->>U: 202 PENDING_PAYMENT
 
     W->>P: SELECT outbox ... FOR UPDATE SKIP LOCKED
@@ -73,10 +78,12 @@ Postgres is the source of truth. Redis only makes things faster and is allowed t
 | **Deadlocks** | Seats are always locked in `ORDER BY id`, so two transactions can never wait on each other in a cycle. Deadlock/serialization errors are retried anyway. | [`database.service.ts`](src/infra/database.service.ts) |
 | **Thundering herd on hot seats** | A Redis multi-key lock rejects most losers before they open a transaction or queue on a seat row lock. (They still cost two small idempotency-key writes.) If Redis is down the API **falls back to Postgres-only**: slower, still correct. | [`seat-lock.service.ts`](src/booking/seat-lock.service.ts) |
 | **Client retries / double clicks** | Stripe-style `Idempotency-Key`: the first response is stored and replayed. Same key with a different body returns 422. A concurrent duplicate returns 409. | [`idempotency.interceptor.ts`](src/common/idempotency.interceptor.ts) |
+| **API crash mid-request** | The stored response commits in the same transaction as the work, so a crash leaves both or neither. After 30 s a retry takes the key over; an owner token makes the old request roll back if it was only slow. | [`idempotency-claim.ts`](src/common/idempotency-claim.ts) |
 | **Checking out a hold twice** | `orders.hold_id UNIQUE` plus `SELECT … FOR UPDATE` on the hold. | [`orders.service.ts`](src/booking/orders.service.ts) |
 | **Lost events (dual write)** | Order and `outbox` row are committed in the same transaction. The relay only marks rows published after the broker **confirms** them. | [`outbox-relay.service.ts`](src/workers/outbox-relay.service.ts) |
 | **Duplicate delivery** (at-least-once) | Inbox table (`processed_messages`), a status check on a locked order row, and a gateway idempotency key. Avoiding a double charge relies on the gateway honouring that key, as the major ones do. | [`payment.consumer.ts`](src/workers/payment.consumer.ts) |
-| **Transient payment failures** | Re-published to a TTL'd delay queue that dead-letters back to the main queue. After N attempts the message goes to a DLQ. The original is acked only after the hand-off is confirmed. | same |
+| **Transient payment failures** | Re-published to a TTL'd delay queue that dead-letters back to the main queue. The original is acked only after the hand-off is confirmed. | same |
+| **Payments that never succeed** | After N attempts the order is `FAILED`, its seats go back on sale and a copy of the message is kept in a DLQ. Because a timed-out charge may still have gone through, a void is sent and retried until the gateway confirms it. | [`void.consumer.ts`](src/workers/void.consumer.ts) |
 | **Abandoned carts** | Sweeper expires holds with `FOR UPDATE SKIP LOCKED`, so it never blocks or fights checkouts or other replicas. A partial index keeps the scan tiny. | [`hold-expiry.service.ts`](src/workers/hold-expiry.service.ts) |
 | **Clock skew** | Expiry is always compared against Postgres `now()`, never the app server's clock. | — |
 | **Cache stampede** | 2 s TTL plus invalidation on write, plus in-process single-flight on misses. | [`availability.cache.ts`](src/booking/availability.cache.ts) |
@@ -90,7 +97,7 @@ Postgres is the source of truth. Redis only makes things faster and is allowed t
 
 ## Running it
 
-**Prerequisites:** Docker Desktop. That's all you need for the stack and load test. Node 22+ is only needed to run tests locally.
+**Prerequisites:** Docker Desktop. That's all you need for the stack and load test. Node 22.9+ is only needed to run tests locally.
 
 ```bash
 docker compose up -d --build        # postgres, redis, rabbitmq, migrations, api, worker
@@ -102,21 +109,27 @@ RabbitMQ management UI: <http://localhost:15672> (booking / booking).
 ### Try it by hand
 
 ```bash
-# 1. Create an event with a 10×10 seat map
-EVENT=$(curl -s localhost:3000/events -H 'Content-Type: application/json' \
+# 1. Log in as the demo admin and create an event with a 10×10 seat map
+ADMIN=$(curl -s localhost:3000/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"admin@example.com","password":"local-demo-admin"}' | jq -r .accessToken)
+EVENT=$(curl -s localhost:3000/events -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
   -d '{"name":"Launch night","startsAt":"2027-01-01T20:00:00Z","layout":{"rows":10,"seatsPerRow":10,"priceCents":4900}}' | jq -r .id)
 
-# 2. Grab two seats
+# 2. Sign up as a buyer and pick two seats
+ALICE=$(curl -s localhost:3000/auth/register -H 'Content-Type: application/json' \
+  -d '{"email":"alice@example.com","password":"a-long-password"}' | jq -r .accessToken)
 SEATS=$(curl -s "localhost:3000/events/$EVENT/seats?limit=2" | jq -c '[.seats[].id]')
 
 # 3. Hold them
 HOLD=$(curl -s localhost:3000/events/$EVENT/holds -H 'Content-Type: application/json' \
-  -H 'X-User-Id: alice' -H "Idempotency-Key: $(uuidgen)" -d "{\"seatIds\":$SEATS}" | jq -r .holdId)
+  -H "Authorization: Bearer $ALICE" -H "Idempotency-Key: $(uuidgen)" -d "{\"seatIds\":$SEATS}" | jq -r .holdId)
 
 # 4. Check out → 202, then poll the order
-ORDER=$(curl -s -X POST localhost:3000/holds/$HOLD/checkout -H 'X-User-Id: alice' -H "Idempotency-Key: $(uuidgen)" | jq -r .orderId)
-curl -s localhost:3000/orders/$ORDER -H 'X-User-Id: alice' | jq .status    # "CONFIRMED" (or "FAILED": 5% simulated declines)
+ORDER=$(curl -s -X POST localhost:3000/holds/$HOLD/checkout -H "Authorization: Bearer $ALICE" -H "Idempotency-Key: $(uuidgen)" | jq -r .orderId)
+curl -s localhost:3000/orders/$ORDER -H "Authorization: Bearer $ALICE" | jq .status    # "CONFIRMED" (or "FAILED": 5% simulated declines)
 ```
+
+The demo admin login and signing secret in `docker-compose.yml` are public. Set `JWT_SECRET`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` before running this anywhere but your own machine. Compose only publishes ports on `127.0.0.1` for the same reason.
 
 ### Load test
 
@@ -129,19 +142,36 @@ By default, 300 virtual users make 6,000 purchase attempts against 100 seats. Th
 
 ### Results
 
-Measured on one desktop (Ryzen 5 7600X, Docker Desktop on Windows 11) with k6, the API, the worker and all three datastores sharing the same machine. One run each, one API and one worker replica, so treat the numbers as indicative.
+Each scenario ran three times; the table shows the run with the median p95, and the range across all three.
 
 | | Baseline | Worker killed mid-sale | Redis stopped |
 |---|---|---|---|
 | Purchase attempts / seats | 6,000 / 100 | 15,000 / 1,000 | 6,000 / 100 |
-| Throughput | 1,298 req/s | 1,085 req/s | 548 req/s |
-| Hold latency p95 | 201 ms | 224 ms | **725 ms** (misses the 500 ms target) |
-| Seats sold | 100 | 972 | 100 |
-| Double-sold seats | 0 | 0 | 0 |
-| Orders left pending | 0 | 0 | 0 |
+| Attempts per second | 1,297 (1,253–1,297) | 1,275 (1,244–1,275) | 532 (527–550) |
+| Hold latency p95 | 275 ms (241–292) | 320 ms (310–349) | **680 ms** (601–743), misses the 500 ms target |
+| Seats sold | 100 | 992 | 100 |
+| Double-sold seats, all runs | 0 | 0 | 0 |
+| Orders left pending, all runs | 0 | 0 | 0 |
 
-- **Worker killed:** `SIGKILL` while 783 orders were awaiting payment and 676 events were still unpublished in the outbox. It was started again a few seconds later and settled every order. (The 28 unsold seats had been returned by declined payments or were never picked.)
-- **Redis stopped:** Postgres alone kept every sale correct at a bit under half the throughput.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/recovery-dark.svg">
+  <img src="docs/charts/recovery-light.svg" width="800" alt="Line chart of orders waiting for payment. They build up to 691 while the worker is down and are all settled 15.7 seconds after the first order.">
+</picture>
+
+The worker is stopped with `SIGKILL`, so it gets no chance to clean up. The API keeps selling, and the backlog waits in Postgres until a worker is back.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/comparison-dark.svg">
+  <img src="docs/charts/comparison-light.svg" width="800" alt="Bar charts. Baseline: 1,297 attempts per second, p95 275 ms. Worker killed: 1,275 and 320 ms. Redis stopped: 532 and 680 ms, over the 500 ms target.">
+</picture>
+
+Without Redis, Postgres keeps every sale correct at well under half the throughput.
+
+Measured 2026-12-19 on one desktop (Ryzen 5 7600X, Docker Desktop on Windows 11), with k6, the API, the worker and all three datastores sharing the machine, so treat the numbers as indicative. To measure your own and redraw the charts:
+
+```bash
+node load/benchmark.mjs && node docs/charts/generate.mjs
+```
 
 ## Tests
 
@@ -161,24 +191,29 @@ Highlights from the e2e suite ([`booking.e2e-spec.ts`](test/e2e/booking.e2e-spec
 - A declined payment releases the seats **and** their Redis locks, so the next buyer can purchase immediately.
 - Transient gateway failures are retried through the delay queue until they succeed.
 - Hold expiry frees seats and turns a late checkout into a 410.
+- A payment that never succeeds fails the order, frees its seats and voids the charge, including a charge that lands late.
+- A retry finishes a request whose API process died, and a slow original is rolled back once a retry has taken over.
+- Sign-up and login, admin-only routes, and forged, unsigned and expired tokens.
 
 ## API
 
-Hold and order endpoints need an `X-User-Id` header (a stand-in for an authenticated user; see below). Creating a hold and checking out also need an `Idempotency-Key`.
+**Access** says who may call each endpoint. Send the token from `/auth/login` as `Authorization: Bearer <token>`. Creating a hold and checking out also need an `Idempotency-Key`.
 
-| Method | Path | Notes |
-|---|---|---|
-| `POST` | `/events` | Create event + seat map `{name, startsAt, layout:{rows, seatsPerRow, priceCents}}` |
-| `GET` | `/events/:id` | Event + availability |
-| `GET` | `/events/:id/availability` | Cached counts |
-| `GET` | `/events/:id/seats?status=&limit=&after=` | Keyset-paginated seat list |
-| `GET` | `/events/:id/stats` | Counters + correctness invariants |
-| `POST` | `/events/:id/holds` | `{seatIds}` → 201, or 409 `SEATS_UNAVAILABLE` |
-| `GET` | `/holds/:id` | |
-| `DELETE` | `/holds/:id` | Release early |
-| `POST` | `/holds/:id/checkout` | → 202 `PENDING_PAYMENT`, 409 `HOLD_ALREADY_CHECKED_OUT`, 410 `HOLD_EXPIRED` |
-| `GET` | `/orders/:id` | `PENDING_PAYMENT` → `CONFIRMED` or `FAILED` |
-| `GET` | `/health` | Postgres required, Redis reported as degraded-not-down |
+| Method | Path | Access | Notes |
+|---|---|---|---|
+| `POST` | `/auth/register` | Anyone | `{email, password}` → token |
+| `POST` | `/auth/login` | Anyone | `{email, password}` → token, or 401 |
+| `POST` | `/events` | Admin | Create event + seat map `{name, startsAt, layout:{rows, seatsPerRow, priceCents}}` |
+| `GET` | `/events/:id` | Anyone | Event + availability |
+| `GET` | `/events/:id/availability` | Anyone | Cached counts |
+| `GET` | `/events/:id/seats?status=&limit=&after=` | Anyone | Keyset-paginated seat list |
+| `GET` | `/events/:id/stats` | Admin | Counters + correctness invariants |
+| `POST` | `/events/:id/holds` | Logged in | `{seatIds}` → 201, or 409 `SEATS_UNAVAILABLE` |
+| `GET` | `/holds/:id` | Owner | |
+| `DELETE` | `/holds/:id` | Owner | Release early |
+| `POST` | `/holds/:id/checkout` | Owner | → 202 `PENDING_PAYMENT`, 409 `HOLD_ALREADY_CHECKED_OUT`, 410 `HOLD_EXPIRED` |
+| `GET` | `/orders/:id` | Owner | `PENDING_PAYMENT` → `CONFIRMED` or `FAILED` |
+| `GET` | `/health` | Anyone | Postgres required, Redis reported as degraded-not-down |
 
 ## Design decisions & trade-offs
 
@@ -192,14 +227,13 @@ Hold and order endpoints need an `X-User-Id` header (a stand-in for an authentic
 
 ## Known limitations
 
-- **Dead-lettered payments need a human.** After the last retry the message sits in `payments.dlq`, the order stays `PENDING_PAYMENT` and its seats stay held. There is no automatic replay or refund job.
-- **A crash mid-request strands its idempotency key.** If the API dies between claiming a key and storing the response, retries with that key get a 409 until housekeeping deletes it after 24 hours.
-- **`POST /events` is unauthenticated.** It is an admin endpoint with no admin check.
+- **The payment gateway is simulated.** Charges and voids behave like a real provider's, but no real money has been through this.
+- **Access tokens can't be revoked.** They last an hour, and there is no logout, refresh token, password reset or email verification.
+- **After an API crash, other buyers may wait for a seat.** The Redis lock of the dead request blocks them until it expires (the hold time plus 5 seconds). The original buyer's retry gets through.
 
 ## Not in scope (yet)
 
-- **Auth:** `X-User-Id` stands in for a verified JWT subject. In production this belongs at the gateway.
-- **Rate limiting** per user/IP (token bucket in Redis) to stop bots from hoarding holds.
+- **Rate limiting** per user/IP (token bucket in Redis) to stop bots from hoarding holds and guessing passwords.
 - **Observability:** Prometheus metrics (hold win/loss rate, outbox lag, DLQ depth) and OpenTelemetry tracing across the API, outbox, and worker.
 - **Push notifications** for order status (SSE/WebSocket) instead of polling.
 - **Waiting room / virtual queue** for truly massive drops.
@@ -209,13 +243,15 @@ Hold and order endpoints need an `X-User-Id` header (a stand-in for an authentic
 ```
 src/
   main.ts / worker.ts          two entrypoints, one codebase
+  auth/                        sign-up, login, JWT guard, admin role
   booking/                     holds, checkout, events, seat locks, cache
-  workers/                     outbox relay, payment consumer, expiry sweeper
+  workers/                     outbox relay, payments, voids, expiry sweeper
   infra/                       postgres, redis, rabbitmq, migrations
   common/                      idempotency interceptor, errors
 migrations/                    plain SQL, applied under an advisory lock
 test/unit, test/e2e            Jest + Testcontainers
-load/flash-sale.js             k6 scenario
+load/                          k6 scenario and benchmark runner
+docs/charts/                   measured data, chart generator, SVGs
 ```
 
 ## License

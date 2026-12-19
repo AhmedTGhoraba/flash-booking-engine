@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
 import { conflict, notFound } from '../common/errors';
+import type { IdempotencyClaim } from '../common/idempotency-claim';
 import { AppConfig } from '../config';
 import { DatabaseService } from '../infra/database.service';
 import { AvailabilityCache } from './availability.cache';
@@ -35,13 +35,14 @@ export class HoldsService {
    *     order (deadlock-free), and only rows still AVAILABLE are claimed. If we
    *     claim fewer rows than requested, the whole transaction rolls back.
    */
-  async create(eventId: string, userId: string, requestedSeatIds: string[]) {
+  async create(eventId: string, userId: string, requestedSeatIds: string[], claim: IdempotencyClaim) {
     const seatIds = [...new Set(requestedSeatIds)].sort();
     if (seatIds.length > this.config.maxSeatsPerHold) {
       throw new BadRequestException(`At most ${this.config.maxSeatsPerHold} seats per hold`);
     }
 
-    const holdId = randomUUID();
+    // Stable across retries, so a retry after a crash recognises its own Redis lock.
+    const holdId = claim.operationId;
     const ttlMs = this.config.holdTtlSeconds * 1000;
 
     const lock = await this.locks.acquire(eventId, seatIds, holdId, ttlMs + LOCK_GRACE_MS);
@@ -49,9 +50,9 @@ export class HoldsService {
       throw conflict('SEATS_UNAVAILABLE', 'One or more seats are already held or sold');
     }
 
-    let result: { expiresAt: Date; seats: SeatRow[] };
+    let response;
     try {
-      result = await this.db.transaction(async (c) => {
+      response = await this.db.transaction(async (c) => {
         const event = await c.query('SELECT 1 FROM events WHERE id = $1', [eventId]);
         if (event.rowCount === 0) throw notFound('EVENT_NOT_FOUND', 'Event not found');
 
@@ -80,7 +81,17 @@ export class HoldsService {
         if (seats.rowCount !== seatIds.length) {
           throw conflict('SEATS_UNAVAILABLE', 'One or more seats are already held or sold');
         }
-        return { expiresAt: hold.rows[0].expiresAt, seats: seats.rows };
+        const sorted = seats.rows.sort((a, b) => a.label.localeCompare(b.label));
+        const body = {
+          holdId,
+          eventId,
+          status: 'ACTIVE',
+          expiresAt: hold.rows[0].expiresAt,
+          seats: sorted,
+          totalCents: sorted.reduce((sum, s) => sum + s.priceCents, 0),
+        };
+        await claim.complete(c, body);
+        return body;
       });
     } catch (err) {
       if (lock === 'acquired') await this.locks.release(eventId, seatIds, holdId);
@@ -88,15 +99,7 @@ export class HoldsService {
     }
 
     await this.cache.invalidate(eventId);
-    const seats = result.seats.sort((a, b) => a.label.localeCompare(b.label));
-    return {
-      holdId,
-      eventId,
-      status: 'ACTIVE',
-      expiresAt: result.expiresAt,
-      seats,
-      totalCents: seats.reduce((sum, s) => sum + s.priceCents, 0),
-    };
+    return response;
   }
 
   async get(holdId: string, userId: string) {

@@ -23,8 +23,9 @@ interface OrderCreated {
  *  3. The order row is locked and only moved out of PENDING_PAYMENT once.
  *
  * Failures: the message is re-published to a delay queue with an attempt
- * counter. After PAYMENT_MAX_ATTEMPTS it goes to the dead-letter queue for a
- * human to inspect. The original is only acked once that hand-off is confirmed.
+ * counter. After PAYMENT_MAX_ATTEMPTS the order is FAILED, its seats go back on
+ * sale, and a void is requested, because a charge that timed out may still have
+ * gone through. A copy of the message is kept in the dead-letter queue.
  */
 @Injectable()
 export class PaymentConsumer implements OnApplicationBootstrap {
@@ -48,14 +49,24 @@ export class PaymentConsumer implements OnApplicationBootstrap {
     const messageId = String(msg.properties.messageId ?? '');
     const attempt = Number(msg.properties.headers?.['x-attempts'] ?? 0) + 1;
 
+    let orderId: string | undefined;
     try {
-      const payload = JSON.parse(msg.content.toString()) as OrderCreated;
-      if (!messageId || !payload.orderId) throw new Error('Malformed message: missing messageId or orderId');
-      await this.process(messageId, payload.orderId);
+      orderId = (JSON.parse(msg.content.toString()) as OrderCreated).orderId;
+      if (!messageId || !orderId) throw new Error('Malformed message: missing messageId or orderId');
+      await this.process(messageId, orderId);
       ch.ack(msg);
     } catch (err) {
       const reason = (err as Error).message;
-      const exhausted = attempt >= this.config.paymentMaxAttempts;
+      let exhausted = attempt >= this.config.paymentMaxAttempts;
+      if (exhausted && orderId) {
+        try {
+          await this.abandon(orderId);
+        } catch (abandonErr) {
+          // Never park an order that is still pending: keep retrying instead.
+          exhausted = false;
+          this.logger.error(`Could not abandon order ${orderId}: ${(abandonErr as Error).message}`);
+        }
+      }
       const target = exhausted ? QUEUES.paymentsDlq : QUEUES.paymentsRetry;
       await this.mq.sendToQueue(target, msg.content, {
         messageId,
@@ -82,10 +93,35 @@ export class PaymentConsumer implements OnApplicationBootstrap {
     const charge = await this.gateway.charge({ idempotencyKey: `order:${orderId}`, amountCents: order.amountCents });
 
     const released = await this.db.transaction((c) => this.finalise(c, messageId, orderId, charge));
+    await this.afterCommit(orderId, released, charge.status === 'succeeded');
+  }
+
+  /** Gives up on an order whose payment never got a definite answer. */
+  async abandon(orderId: string): Promise<void> {
+    const released = await this.db.transaction(async (c) => {
+      const { rows } = await c.query<{ status: string; holdId: string; eventId: string }>(
+        `SELECT status, hold_id AS "holdId", event_id AS "eventId" FROM orders WHERE id = $1 FOR UPDATE`,
+        [orderId],
+      );
+      const order = rows[0];
+      if (!order || order.status !== 'PENDING_PAYMENT') return [];
+      await c.query(
+        `UPDATE orders SET status = 'FAILED', failure_reason = 'payment_unavailable', updated_at = now() WHERE id = $1`,
+        [orderId],
+      );
+      const seats = await releaseHeldSeats(c, [order.holdId]);
+      await this.emit(c, orderId, 'payment.void_requested', { orderId });
+      await this.emit(c, orderId, 'order.failed', { orderId, eventId: order.eventId, reason: 'payment_unavailable' });
+      return seats;
+    });
+    await this.afterCommit(orderId, released, false);
+  }
+
+  private async afterCommit(orderId: string, released: ReleasedSeat[], sold: boolean): Promise<void> {
     if (released.length > 0) {
       await this.locks.releaseMany(released);
       await this.cache.invalidate(...released.map((s) => s.eventId));
-    } else if (charge.status === 'succeeded') {
+    } else if (sold) {
       const event = await this.db.query<{ eventId: string }>(`SELECT event_id AS "eventId" FROM orders WHERE id = $1`, [orderId]);
       if (event.rows[0]) await this.cache.invalidate(event.rows[0].eventId);
     }
@@ -97,18 +133,25 @@ export class PaymentConsumer implements OnApplicationBootstrap {
     orderId: string,
     charge: ChargeResult,
   ): Promise<ReleasedSeat[]> {
-    const inbox = await c.query(
-      `INSERT INTO processed_messages (consumer, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-      [CONSUMER, messageId],
-    );
-    if (inbox.rowCount === 0) return [];
-
     const { rows } = await c.query<{ status: string; holdId: string; eventId: string }>(
       `SELECT status, hold_id AS "holdId", event_id AS "eventId" FROM orders WHERE id = $1 FOR UPDATE`,
       [orderId],
     );
     const order = rows[0];
-    if (!order || order.status !== 'PENDING_PAYMENT') return [];
+    if (!order) return [];
+    if (order.status !== 'PENDING_PAYMENT') {
+      // Charged after another delivery gave up on the order: hand the money back.
+      if (order.status === 'FAILED' && charge.status === 'succeeded') {
+        await this.emit(c, orderId, 'payment.void_requested', { orderId });
+      }
+      return [];
+    }
+
+    const inbox = await c.query(
+      `INSERT INTO processed_messages (consumer, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [CONSUMER, messageId],
+    );
+    if (inbox.rowCount === 0) return [];
 
     if (charge.status === 'succeeded') {
       await c.query(

@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
 import { conflict, gone, notFound } from '../common/errors';
+import type { IdempotencyClaim } from '../common/idempotency-claim';
 import { DatabaseService } from '../infra/database.service';
 
 @Injectable()
@@ -18,7 +18,7 @@ export class OrdersService {
    * Payment itself runs asynchronously in the worker; clients poll
    * GET /orders/:id (or would subscribe to a webhook / SSE in production).
    */
-  async checkout(holdId: string, userId: string) {
+  async checkout(holdId: string, userId: string, claim: IdempotencyClaim) {
     return this.db.transaction(async (c) => {
       // FOR UPDATE serialises against the expiry sweeper and duplicate checkouts.
       const { rows } = await c.query<{ eventId: string; userId: string; status: string; expired: boolean }>(
@@ -45,7 +45,7 @@ export class OrdersService {
       );
       if (seats.rowCount === 0) throw gone('HOLD_EXPIRED', 'Hold no longer owns any seats');
 
-      const orderId = randomUUID();
+      const orderId = claim.operationId;
       const amountCents = seats.rows.reduce((sum, s) => sum + s.priceCents, 0);
 
       await c.query(
@@ -63,7 +63,9 @@ export class OrdersService {
         [orderId, JSON.stringify({ orderId, holdId, eventId: hold.eventId, userId, amountCents })],
       );
 
-      return { orderId, status: 'PENDING_PAYMENT', amountCents };
+      const response = { orderId, status: 'PENDING_PAYMENT', amountCents };
+      await claim.complete(c, response);
+      return response;
     });
   }
 

@@ -2,6 +2,7 @@ import { ConflictException, GoneException, NotFoundException } from '@nestjs/com
 
 /** Machine-readable error codes so clients can branch without parsing messages. */
 export type ErrorCode =
+  | 'EMAIL_TAKEN'
   | 'EVENT_NOT_FOUND'
   | 'HOLD_NOT_FOUND'
   | 'ORDER_NOT_FOUND'

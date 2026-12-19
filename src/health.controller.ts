@@ -1,7 +1,9 @@
 import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
+import { Public } from './auth/auth.guard';
 import { DatabaseService } from './infra/database.service';
 import { RedisService } from './infra/redis.service';
 
+@Public()
 @Controller('health')
 export class HealthController {
   constructor(

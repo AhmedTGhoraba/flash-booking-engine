@@ -4,10 +4,12 @@ import { RedisService } from '../infra/redis.service';
 /**
  * All-or-nothing multi-seat lock. Runs atomically inside Redis, so two
  * overlapping requests (e.g. seats [A,B] and [B,C]) can never both win.
+ * Re-acquiring a lock this hold already owns succeeds.
  */
 const ACQUIRE_SCRIPT = `
 for i = 1, #KEYS do
-  if redis.call('EXISTS', KEYS[i]) == 1 then return 0 end
+  local owner = redis.call('GET', KEYS[i])
+  if owner and owner ~= ARGV[1] then return 0 end
 end
 for i = 1, #KEYS do
   redis.call('SET', KEYS[i], ARGV[1], 'PX', ARGV[2])

@@ -1,4 +1,5 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, UseInterceptors } from '@nestjs/common';
+import { Claim, IdempotencyClaim } from '../common/idempotency-claim';
 import { IdempotencyInterceptor } from '../common/idempotency.interceptor';
 import { UserId } from '../common/user-id.decorator';
 import { CreateHoldDto } from './dto';
@@ -10,8 +11,13 @@ export class HoldsController {
 
   @Post('events/:eventId/holds')
   @UseInterceptors(IdempotencyInterceptor)
-  create(@Param('eventId', ParseUUIDPipe) eventId: string, @UserId() userId: string, @Body() dto: CreateHoldDto) {
-    return this.holds.create(eventId, userId, dto.seatIds);
+  create(
+    @Param('eventId', ParseUUIDPipe) eventId: string,
+    @UserId() userId: string,
+    @Claim() claim: IdempotencyClaim,
+    @Body() dto: CreateHoldDto,
+  ) {
+    return this.holds.create(eventId, userId, dto.seatIds, claim);
   }
 
   @Get('holds/:holdId')

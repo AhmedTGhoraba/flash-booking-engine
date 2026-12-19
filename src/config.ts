@@ -41,6 +41,16 @@ export class AppConfig {
   readonly paymentMaxAttempts = num('PAYMENT_MAX_ATTEMPTS', 5);
   readonly paymentRetryDelayMs = num('PAYMENT_RETRY_DELAY_MS', 2000);
 
+  /** After this long without an answer, a retry may take over a request's Idempotency-Key. */
+  readonly idempotencyLockSeconds = num('IDEMPOTENCY_LOCK_SECONDS', 30);
+
+  /** Signs access tokens. Required by the API; the worker doesn't use it. */
+  readonly jwtSecret = str('JWT_SECRET', '');
+  readonly jwtTtlSeconds = num('JWT_TTL_SECONDS', 3600);
+  /** First admin account, created on API start if it doesn't exist. */
+  readonly adminEmail = str('ADMIN_EMAIL', '');
+  readonly adminPassword = str('ADMIN_PASSWORD', '');
+
   /** Simulated payment gateway behaviour. */
   readonly paymentDeclineRate = num('PAYMENT_DECLINE_RATE', 0.05);
   readonly paymentTransientFailureRate = num('PAYMENT_TRANSIENT_FAILURE_RATE', 0.1);

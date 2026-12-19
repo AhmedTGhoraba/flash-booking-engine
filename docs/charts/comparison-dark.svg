@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 318" width="800" height="318" role="img" aria-labelledby="title desc">
+<title id="title">Speed in each scenario</title>
+<desc id="desc">Baseline: 1,297 attempts per second, 95th percentile 275 ms. Worker killed mid-sale: 1,275 attempts per second, 95th percentile 320 ms. Redis stopped: 532 attempts per second, 95th percentile 680 ms.</desc>
+<style>
+text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 15px; fill: #9c9c9c; }
+.h { font-size: 20px; font-weight: 600; fill: #efefef; }
+.v { font-weight: 600; fill: #efefef; }
+.hero { font-size: 64px; font-weight: 600; fill: #efefef; }
+.big { font-size: 26px; font-weight: 600; fill: #efefef; }
+.a { animation-duration: 14s; animation-iteration-count: infinite; animation-timing-function: linear; }
+.step { animation-timing-function: step-end; }
+#r0 { transform-origin: 32px 0; animation-name: r0; animation-timing-function: cubic-bezier(.2,.7,.2,1); } @keyframes r0 { 0%, 3% { transform: scaleX(0); } 13%, 100% { transform: scaleX(1); } }
+#r0v { animation-name: r0v; } @keyframes r0v { 0%, 11% { opacity: 0; } 14%, 100% { opacity: 1; } }
+#r1 { transform-origin: 32px 0; animation-name: r1; animation-timing-function: cubic-bezier(.2,.7,.2,1); } @keyframes r1 { 0%, 6% { transform: scaleX(0); } 16%, 100% { transform: scaleX(1); } }
+#r1v { animation-name: r1v; } @keyframes r1v { 0%, 14% { opacity: 0; } 17%, 100% { opacity: 1; } }
+#r2 { transform-origin: 32px 0; animation-name: r2; animation-timing-function: cubic-bezier(.2,.7,.2,1); } @keyframes r2 { 0%, 9% { transform: scaleX(0); } 19%, 100% { transform: scaleX(1); } }
+#r2v { animation-name: r2v; } @keyframes r2v { 0%, 17% { opacity: 0; } 20%, 100% { opacity: 1; } }
+#l0 { transform-origin: 420px 0; animation-name: l0; animation-timing-function: cubic-bezier(.2,.7,.2,1); } @keyframes l0 { 0%, 3% { transform: scaleX(0); } 13%, 100% { transform: scaleX(1); } }
+#l0v { animation-name: l0v; } @keyframes l0v { 0%, 11% { opacity: 0; } 14%, 100% { opacity: 1; } }
+#l1 { transform-origin: 420px 0; animation-name: l1; animation-timing-function: cubic-bezier(.2,.7,.2,1); } @keyframes l1 { 0%, 6% { transform: scaleX(0); } 16%, 100% { transform: scaleX(1); } }
+#l1v { animation-name: l1v; } @keyframes l1v { 0%, 14% { opacity: 0; } 17%, 100% { opacity: 1; } }
+#l2 { transform-origin: 420px 0; animation-name: l2; animation-timing-function: cubic-bezier(.2,.7,.2,1); } @keyframes l2 { 0%, 9% { transform: scaleX(0); } 19%, 100% { transform: scaleX(1); } }
+#l2v { animation-name: l2v; } @keyframes l2v { 0%, 17% { opacity: 0; } 20%, 100% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .a { animation: none; } }
+</style>
+<rect x="0.5" y="0.5" width="799" height="317" rx="10" fill="#0d1117" stroke="#30363d"/>
+<text class="h" x="32" y="42">Losing the worker barely slows sales. Losing Redis does.</text>
+<text class="v" x="32" y="84">Attempts handled per second</text>
+<text x="32" y="112">Baseline</text>
+<path id="r0" class="a" d="M32 122h296a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-296z" fill="#338ced"/>
+<line x1="32" x2="32" y1="119" y2="143" stroke="#474747"/>
+<text id="r0v" class="a v" x="340" y="136">1,297</text>
+<text x="32" y="174">Worker killed mid-sale</text>
+<path id="r1" class="a" d="M32 184h290.91a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-290.91z" fill="#338ced"/>
+<line x1="32" x2="32" y1="181" y2="205" stroke="#474747"/>
+<text id="r1v" class="a v" x="334.91" y="198">1,275</text>
+<text x="32" y="236">Redis stopped</text>
+<path id="r2" class="a" d="M32 246h119.05a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-119.05z" fill="#338ced"/>
+<line x1="32" x2="32" y1="243" y2="267" stroke="#474747"/>
+<text id="r2v" class="a v" x="163.05" y="260">532</text>
+<text class="v" x="420" y="84">Time to reserve a seat (95th percentile)</text>
+<text x="420" y="112">Baseline</text>
+<path id="l0" class="a" d="M420 122h114.94a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-114.94z" fill="#338ced"/>
+<line x1="420" x2="420" y1="119" y2="143" stroke="#474747"/>
+<text id="l0v" class="a v" x="546.94" y="136">275 ms</text>
+<text x="420" y="174">Worker killed mid-sale</text>
+<path id="l1" class="a" d="M420 184h134.41a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-134.41z" fill="#338ced"/>
+<line x1="420" x2="420" y1="181" y2="205" stroke="#474747"/>
+<text id="l1v" class="a v" x="566.41" y="198">320 ms</text>
+<text x="420" y="236">Redis stopped</text>
+<path id="l2" class="a" d="M420 246h290.12a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-290.12z" fill="#338ced"/>
+<line x1="420" x2="420" y1="243" y2="267" stroke="#474747"/>
+<text id="l2v" class="a v" x="722.12" y="260">680 ms</text>
+<line x1="636.26" x2="636.26" y1="104" y2="276" stroke="#9c9c9c" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="636.26" y="296" text-anchor="middle">Target: 500 ms</text>
+</svg>

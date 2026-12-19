@@ -5,15 +5,15 @@
   "description": "High-concurrency ticket booking engine: NestJS + PostgreSQL + Redis + RabbitMQ with distributed locking, idempotency keys and the transactional outbox pattern.",
   "license": "MIT",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.9"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "start:api": "node dist/main.js",
-    "start:worker": "node dist/worker.js",
-    "migrate": "node dist/infra/migrate.js",
-    "dev:api": "npm run build && node dist/main.js",
-    "dev:worker": "npm run build && node dist/worker.js",
+    "start:api": "node --env-file-if-exists=.env dist/main.js",
+    "start:worker": "node --env-file-if-exists=.env dist/worker.js",
+    "migrate": "node --env-file-if-exists=.env dist/infra/migrate.js",
+    "dev:api": "npm run build && npm run start:api",
+    "dev:worker": "npm run build && npm run start:worker",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "jest --selectProjects unit",
     "test:e2e": "jest --selectProjects e2e --runInBand"
@@ -41,6 +41,7 @@
   "dependencies": {
     "@nestjs/common": "^11.2.14",
     "@nestjs/core": "^11.2.14",
+    "@nestjs/jwt": "^11.0.2",
     "@nestjs/platform-express": "^11.2.14",
     "amqplib": "^2.4.4",
     "class-transformer": "^0.5.1",

@@ -7,6 +7,7 @@ import { HousekeepingService } from './workers/housekeeping.service';
 import { OutboxRelayService } from './workers/outbox-relay.service';
 import { FakePaymentGateway } from './workers/payment-gateway';
 import { PaymentConsumer } from './workers/payment.consumer';
+import { VoidConsumer } from './workers/void.consumer';
 
 /**
  * Background process: outbox relay, payment consumer, hold expiry and
@@ -24,6 +25,7 @@ import { PaymentConsumer } from './workers/payment.consumer';
     },
     OutboxRelayService,
     PaymentConsumer,
+    VoidConsumer,
     HoldExpiryService,
     HousekeepingService,
   ],
