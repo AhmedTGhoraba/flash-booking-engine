@@ -1,0 +1,90 @@
+name: flash-booking
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://booking:booking@postgres:5432/booking
+  REDIS_URL: redis://redis:6379
+  RABBITMQ_URL: amqp://booking:booking@rabbitmq:5672
+  HOLD_TTL_SECONDS: "120"
+
+x-app: &app
+  build: .
+  image: flash-booking-engine:local
+  environment: *app-env
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: booking
+      POSTGRES_PASSWORD: booking
+      POSTGRES_DB: booking
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U booking -d booking"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: booking
+      RABBITMQ_DEFAULT_PASS: booking
+    ports: ["5672:5672", "15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  migrate:
+    <<: *app
+    command: ["node", "dist/infra/migrate.js"]
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *app
+    ports: ["3000:3000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      # 127.0.0.1, not localhost: Alpine resolves localhost to ::1 and the API listens on IPv4.
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Scale horizontally: docker compose up -d --scale worker=3
+  worker:
+    <<: *app
+    command: ["node", "dist/worker.js"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  k6:
+    image: grafana/k6:1.0.0
+    profiles: [load]
+    volumes: ["./load:/scripts:ro"]
+    environment:
+      BASE_URL: http://api:3000
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  pgdata:

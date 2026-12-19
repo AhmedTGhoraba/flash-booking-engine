@@ -1,0 +1,9 @@
+node_modules
+dist
+coverage
+test
+load
+.git
+.github
+*.md
+.env
